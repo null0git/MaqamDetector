@@ -28,7 +28,7 @@ fun pitch(x: FloatArray, s: Int): Double? {
 class Model(json: String) {
     private val o = JSONObject(json)
 
-    /** Top 5 maqamat with confidence 0..1, or empty if too little voice. */
+    /** All maqamat with confidence 0..1, or empty if too little voice. */
     fun detect(x: FloatArray): List<Pair<String, Double>> {
         val hist = DoubleArray(120)
         val moves = DoubleArray(41)
@@ -65,6 +65,6 @@ class Model(json: String) {
         val top = z.maxOrNull()!!
         val p = z.map { exp(it - top) }
         return p.indices.map { names.getString(it) to p[it] / p.sum() }
-            .sortedByDescending { it.second }.take(5)
+            .sortedByDescending { it.second }.take(8)
     }
 }

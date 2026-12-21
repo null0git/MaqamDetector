@@ -28,13 +28,13 @@ class PitchView(c: Context) : View(c) {
         fun y(m: Float) = top + (height - top) / 2 - (m - mid) * step
         p.style = Paint.Style.FILL
         p.textAlign = Paint.Align.CENTER
-        p.color = Color.WHITE
+        p.color = INK
         p.textSize = 56 * d
         val m = hz?.let { 69 + 12 * log2(it / 440) }
         val n = m?.roundToInt()
         c.drawText(if (n == null) "–" else notes[Math.floorMod(n, 12)] + (n / 12 - 1), w / 2, 60 * d, p)
         p.textSize = 15 * d
-        p.color = if (m != null && abs(m - n!!) < 0.15) 0xFF6FE0C2.toInt() else 0xFFB9B4E0.toInt()
+        p.color = if (m != null && abs(m - n!!) < 0.15) 0xFF6FE0C2.toInt() else 0xFF8E9894.toInt()
         c.drawText(if (m == null) "Recite to see your pitch"
             else "%.1f Hz   %+d cents".format(hz, ((m - n!!) * 100).roundToInt()), w / 2, 90 * d, p)
         c.save()
@@ -42,9 +42,9 @@ class PitchView(c: Context) : View(c) {
         p.strokeWidth = d
         p.textSize = 11 * d
         for (k in mid.toInt() - 7..mid.toInt() + 7) {
-            p.color = 0x22FFFFFF
+            p.color = INK and 0x22FFFFFF
             c.drawLine(28 * d, y(k.toFloat()), w, y(k.toFloat()), p)
-            p.color = 0x88FFFFFF.toInt()
+            p.color = INK and 0x88FFFFFF.toInt()
             c.drawText(notes[Math.floorMod(k, 12)], 14 * d, y(k.toFloat()) + 4 * d, p)
         }
         p.color = 0xFFE8B75A.toInt()

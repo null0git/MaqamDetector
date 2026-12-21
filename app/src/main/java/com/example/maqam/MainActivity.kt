@@ -14,116 +14,333 @@ import android.widget.*
 import java.text.DateFormat
 import java.util.Date
 import kotlin.concurrent.thread
+import android.view.Gravity
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
-    private val gold = 0xFFE8B75A.toInt()
-    private val ink = 0xFF17143A.toInt()
-    @Volatile private var recording = false
+    private val green = 0xFF2FD39B.toInt()
+    private var dark = true
+    private var target: String? = null
+    private var audioData = FloatArray(0)
+    private var selected = -1
+    private var dialog: AlertDialog? = null
+    private var player: android.media.MediaPlayer? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var mode = 0 // 0 idle, 1 live, 2 record
+    private var working = false
+    private val busy = AtomicBoolean(false)
     private lateinit var model: Model
     private lateinit var pitchView: PitchView
-    private lateinit var button: Button
-    private lateinit var results: LinearLayout
-    private var last = ""
+    private lateinit var result: ResultView
+    private lateinit var timeline: TimelineView
+    private lateinit var heading: TextView
+    private lateinit var info: TextView
+    private val buttons = mutableListOf<Button>()
+    private var parts = listOf<List<Pair<String, Double>>>()
+    private var summary = ""
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun text(s: String, size: Float = 16f) =
-        TextView(this).apply { text = s; textSize = size; setTextColor(-1); setPadding(0, dp(6), 0, dp(2)) }
-    private fun action(s: String, run: () -> Unit) = Button(this).apply {
-        text = s; isAllCaps = false; textSize = 17f; setTextColor(ink)
-        background = GradientDrawable().apply { setColor(gold); cornerRadius = dp(28).toFloat() }
+    private fun text(s: String, size: Float, color: Int = INK) =
+        TextView(this).apply { text = tr(s); textSize = size; setTextColor(color); setPadding(0, dp(6), 0, dp(6)) }
+    private fun shape(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+    private fun button(s: String, fill: Int, fg: Int, run: () -> Unit) = Button(this).apply {
+        text = tr(s); isAllCaps = false; textSize = 17f; setTextColor(fg); background = shape(fill, 28)
         setOnClickListener { run() }
     }
+    private fun LinearLayout.add(v: android.view.View, h: Int = -2, top: Int = 8) =
+        addView(v, LinearLayout.LayoutParams(-1, h).apply { topMargin = dp(top) })
 
     override fun onCreate(state: Bundle?) {
+        val set = getSharedPreferences("s", MODE_PRIVATE)
+        dark = set.getBoolean("dark", true)
+        ARABIC = set.getBoolean("ar", false)
+        INK = if (dark) -1 else 0xFF14201C.toInt()
+        if (!dark) setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(state)
-        window.statusBarColor = ink
+        val page = if (dark) 0xFF000000.toInt() else 0xFFE9EEEC.toInt()
+        val card = if (dark) 0xFF16191A.toInt() else 0xFFFFFFFF.toInt()
+        val soft = if (dark) 0xFF2A2E2F.toInt() else 0xFFE3E8E6.toInt()
+        window.decorView.layoutDirection = if (ARABIC) 1 else 0
+        window.statusBarColor = page
+        if (!dark) window.decorView.systemUiVisibility = 8192
         model = Model(assets.open("model.json").bufferedReader().use { it.readText() })
         pitchView = PitchView(this)
-        button = action("Start reciting") { toggle() }
-        results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(24))
-            addView(pitchView, -1, dp(320))
-            addView(button, -1, dp(56))
-            addView(results)
-            addView(action("History") { history() }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(16) })
-            addView(action("Share result") {
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, last), "Share"))
-            }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
-            addView(text("Estimates for practice, not a ruling. Trained on Maqam478 (Apache 2.0) and 3869Maqam (CC BY 4.0).", 12f))
+        result = ResultView(this)
+        timeline = TimelineView(this) { i ->
+            selected = i
+            result.set(parts[i])
+            info.text = "${time(i)}  ${label(parts[i])}"
         }
-        setContentView(ScrollView(this).apply { setBackgroundColor(ink); addView(root) })
+        heading = text("Not listening", 30f).apply { setTypeface(null, 1) }
+        info = text("Play any recitation, or use your microphone.", 15f, 0xFF8E9894.toInt())
+        buttons += button("Use microphone", green, 0xFF06281C.toInt()) { toggle(1) }
+        buttons += button("Record, then break it down", soft, INK) { toggle(2) }
+        buttons += button("Analyse a recitation", soft, INK) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), 2)
+        }
+        for ((n, f) in listOf<Pair<String, () -> Unit>>("Practice a maqam" to ::practice,
+            "Saved sessions" to ::sessions, "Maqam guide" to ::guide, "Progress" to ::progress))
+            buttons += button(n, soft, INK, f)
+        buttons += button("Loop selected part", soft, INK) { loop() }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            background = shape(card, 16)
+            add(heading); add(info)
+            add(result)
+            add(text("Pitch", 17f, 0xFF8E9894.toInt()))
+            add(pitchView, dp(300))
+            add(text("Timeline (tap a block)", 17f, 0xFF8E9894.toInt()))
+            add(timeline, dp(44))
+            buttons.forEach { add(it, dp(56), 12) }
+        }
+        val bar = FrameLayout(this).apply {
+            addView(text("Maqam", 22f).apply { gravity = Gravity.CENTER }, -1, dp(56))
+            addView(button("\u2699", 0, INK) { menu() }, FrameLayout.LayoutParams(dp(64), dp(56), Gravity.END))
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(page)
+            add(bar, dp(56), 0)
+            add(ScrollView(this@MainActivity).apply { setPadding(dp(8), 0, dp(8), 0); addView(body) }, -1, 0)
+        })
     }
 
-    private fun toggle() {
-        if (recording) { recording = false; return }
+    private fun time(i: Int) = "%d:%02d".format(i / 6, i % 6 * 10)
+    private fun label(r: List<Pair<String, Double>>) = when {
+        r.isEmpty() -> "No voice"
+        r[0].second < 0.45 -> "Unsure"
+        else -> r[0].first
+    }
+
+    private fun toggle(m: Int) {
+        if (mode != 0) { mode = 0; return }
+        stopPlayer()
+        if (working) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != 0) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return
         }
-        recording = true
-        button.text = "Stop and detect"
-        results.removeAllViews()
+        mode = m
+        working = true
+        val pressed = buttons[m - 1]
+        val old = pressed.text
+        buttons.forEach { it.isEnabled = it == pressed }
+        pressed.text = tr("Stop")
+        heading.text = tr(if (m == 1) "Listening" else "Recording")
+        info.text = if (m == 1) "Results update every few seconds." else "Press Stop to analyse (up to 10 minutes)."
+        parts = listOf(); timeline.set(listOf()); result.set(listOf()); audioData = FloatArray(0); selected = -1
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         thread {
-            val outcome = runCatching {
-                val audio = record()
-                runOnUiThread { button.isEnabled = false; button.text = "Analysing…" }
-                model.detect(audio)
-            }
+            val audio = runCatching { record(m) }
             runOnUiThread {
-                recording = false
-                button.isEnabled = true
-                button.text = "Start reciting"
+                mode = 0
+                pressed.text = old
+                val goal = target
+                target = null
+                pitchView.push(null)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                outcome.onSuccess { show(it) }
-                    .onFailure { results.addView(text("Could not record: ${it.message}")) }
+                if (m == 1 && audio.isSuccess) { done(if (goal == null) "Not listening" else goal) }
+                else analyse(true) { audio.getOrThrow() }
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun record(): FloatArray {
-        val all = FloatArray(16000 * 60)
+    private fun record(m: Int): FloatArray {
+        val all = FloatArray(16000 * if (m == 1) 12 else 600)
         val buf = ShortArray(1600)
         var n = 0
+        var fresh = 0
         val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 64000)
         try {
             rec.startRecording()
-            while (recording && n < all.size) {
-                val r = rec.read(buf, 0, minOf(buf.size, all.size - n))
+            while (mode == m && (m == 1 || n < all.size)) {
+                val r = rec.read(buf, 0, buf.size)
                 check(r > 0) { "microphone read failed" }
-                for (i in 0 until r) all[n++] = buf[i] / 32768f
+                if (m == 1 && n + r > all.size) {
+                    val drop = n + r - all.size
+                    System.arraycopy(all, drop, all, 0, n - drop)
+                    n -= drop
+                }
+                var i = 0
+                while (i < r && n < all.size) all[n++] = buf[i++] / 32768f
                 if (n >= 1270) pitch(all, n - 1270).let { runOnUiThread { pitchView.push(it) } }
+                fresh += r
+                if (m == 1 && fresh >= 32000 && busy.compareAndSet(false, true)) {
+                    fresh = 0
+                    val warn = soundWarning(all.copyOf(n))
+                    runOnUiThread { if (mode == 1 && target == null) info.text = warn ?: tr("Results update every few seconds.") }
+                    val window = all.copyOf(n)
+                    thread {
+                        val top = model.detect(window)
+                        runOnUiThread {
+                            if (mode == 1 && top.isNotEmpty()) { result.set(top); summary = share(top)
+                                val g = target
+                                if (g == null) heading.text = tr(label(top)) else {
+                                    val v = top.first { it.first == g }.second
+                                    heading.text = "${tr(g)} ${(v * 100).toInt()}%"
+                                    info.text = tr(if (top[0].first == g && v >= 0.45) "Matching" else if (v >= 0.2) "Getting closer" else "Not yet")
+                                }
+                            }
+                            busy.set(false)
+                        }
+                    }
+                }
             }
         } finally { rec.release() }
         return all.copyOf(n)
     }
 
-    private fun show(top: List<Pair<String, Double>>) {
-        if (top.isEmpty()) { results.addView(text("Not enough voice heard. Recite for at least 10 seconds.")); return }
-        if (top[0].second < 0.5) results.addView(text("Unsure. Try a longer, clearer passage."))
-        for ((name, p) in top) {
-            results.addView(text("$name   ${"%.1f".format(p * 100)}%", 18f))
-            results.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 1000; progress = (p * 1000).toInt(); progressTintList = ColorStateList.valueOf(gold)
-            }, -1, dp(10))
+    override fun onActivityResult(code: Int, status: Int, data: Intent?) {
+        val uri = data?.data ?: return
+        if (code != 2 || working || status != RESULT_OK) return
+        working = true
+        buttons.forEach { it.isEnabled = false }
+        analyse(true) { decode(this, uri) }
+    }
+
+    private fun analyse(save: Boolean, play: java.io.File? = null, load: () -> FloatArray) {
+        heading.text = tr("Analysing")
+        parts = listOf(); timeline.set(listOf()); audioData = FloatArray(0); selected = -1
+        thread {
+            val outcome = runCatching {
+                val x = load()
+                val total = model.detect(x)
+                val list = (0 until x.size step 160000).map {
+                    runOnUiThread { info.text = "Part ${it / 160000 + 1} of ${(x.size + 159999) / 160000}" }
+                    model.detect(x.copyOfRange(it, minOf(it + 160000, x.size)))
+                }
+                if (save && total.isNotEmpty()) {
+                    val dir = java.io.File(filesDir, "sessions").apply { mkdirs() }
+                    saveWav(java.io.File(dir, java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(Date()) + ".wav"), x)
+                }
+                val warn = soundWarning(x)
+                runOnUiThread { audioData = x }
+                Triple(total, list, stats(x) to warn)
+            }
+            runOnUiThread {
+                outcome.onSuccess { (total, list, extra) ->
+                    val (st, warn) = extra
+                    parts = list
+                    result.set(total)
+                    timeline.set(list.map { if (label(it) in NAMES) colorOf(label(it)) else 0xFF444444.toInt() })
+                    summary = share(total) + "\n\n" +
+                        list.mapIndexed { i, r -> "${time(i)} ${label(r)}" }.joinToString("\n")
+                    getSharedPreferences("h", MODE_PRIVATE).let { p ->
+                        val line = DateFormat.getDateTimeInstance().format(Date()) + "|" + label(total) + "|" + st.steady
+                        if (save && total.isNotEmpty()) p.edit().putString("h", (line + "\n" + p.getString("h", "")).take(6000)).apply()
+                    }
+                    info.text = "Range ${st.range}   Tonic about ${st.tonic}   Steadiness ${st.steady}%" + (warn?.let { "\n$it" } ?: "")
+                    done(label(total))
+                    play?.let { start(it) }
+                }.onFailure {
+                    info.text = "Could not analyse: ${it.message}"
+                    done("Not listening")
+                }
+            }
         }
-        last = top.joinToString("\n") { "${it.first} ${"%.1f".format(it.second * 100)}%" }
-        val prefs = getSharedPreferences("h", MODE_PRIVATE)
-        val line = DateFormat.getDateTimeInstance().format(Date()) + "\n" + last.lineSequence().first()
-        prefs.edit().putString("h", (line + "\n\n" + prefs.getString("h", "")).take(3000)).apply()
     }
 
-    private fun history() {
-        AlertDialog.Builder(this).setTitle("History")
-            .setMessage(getSharedPreferences("h", MODE_PRIVATE).getString("h", null) ?: "No recitations yet.")
-            .setPositiveButton("Close", null)
-            .setNegativeButton("Clear") { _, _ -> getSharedPreferences("h", MODE_PRIVATE).edit().clear().apply() }
-            .show()
+    private fun done(s: String) {
+        working = false
+        heading.text = tr(s)
+        buttons.forEach { it.isEnabled = true }
     }
 
-    override fun onStop() { recording = false; super.onStop() }
+    private fun share(r: List<Pair<String, Double>>) =
+        r.take(5).joinToString("\n") { "${it.first} ${"%.1f".format(it.second * 100)}%" }
+
+    private fun menu() {
+        val items = arrayOf("History", "Share last result", "Clear history", "About", "Light / dark", "العربية / English").map { tr(it) }.toTypedArray()
+        AlertDialog.Builder(this).setItems(items) { _, i ->
+            val prefs = getSharedPreferences("h", MODE_PRIVATE)
+            when (i) {
+                0 -> message(prefs.getString("h", null) ?: "No analyses yet.")
+                1 -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, summary), "Share"))
+                2 -> prefs.edit().clear().apply()
+                4, 5 -> if (!working) {
+                    val s = getSharedPreferences("s", MODE_PRIVATE).edit()
+                    if (i == 4) s.putBoolean("dark", !dark) else s.putBoolean("ar", !ARABIC)
+                    s.apply(); recreate()
+                }
+                else -> message("Estimates for practice, not a ruling. Percentages are model confidence.\n\nTrained on Maqam478 (Apache 2.0) and 3869Maqam (CC BY 4.0).")
+            }
+        }.show()
+    }
+
+    private fun message(s: String) {
+        AlertDialog.Builder(this).setMessage(s).setPositiveButton(tr("Close"), null).show()
+    }
+
+    private fun loop() {
+        if (working) return
+        if (selected < 0 || audioData.isEmpty()) return message("Analyse a recitation, then tap a timeline block.")
+        stopPlayer()
+        val from = selected * 160000
+        dialog = showLoop(this, audioData.copyOfRange(from, minOf(from + 160000, audioData.size)))
+    }
+
+    override fun onStop() { mode = 0; dialog?.dismiss(); stopPlayer(); super.onStop() }
+
+    private fun choose(title: String, items: List<String>, pick: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(tr(title))
+            .setItems(items.toTypedArray()) { _, i -> pick(i) }.show()
+    }
+
+    private fun practice() {
+        if (working) return
+        choose("Practice a maqam", NAMES.map { tr(it) }) { target = NAMES[it]; toggle(1) }
+    }
+
+    private fun guide() = message(GUIDE.joinToString("\n\n") +
+        "\n\nApproximate scales from a common starting note. Ask a qualified teacher to check.")
+
+    private fun progress() {
+        val rows = (getSharedPreferences("h", MODE_PRIVATE).getString("h", "") ?: "")
+            .lines().map { it.split("|") }.filter { it.size == 3 }
+        if (rows.isEmpty()) return message("No analyses yet.")
+        val counts = rows.groupingBy { it[1] }.eachCount().entries.joinToString("\n") { "${tr(it.key)}: ${it.value}" }
+        message(counts + "\n\nSteadiness, newest first:\n" + rows.take(15).joinToString("\n") { "${it[0]}: ${it[2]}%" })
+    }
+
+    private fun sessions() {
+        if (working) return
+        val files = java.io.File(filesDir, "sessions").listFiles()?.sortedDescending() ?: listOf()
+        if (files.isEmpty()) return message("No saved sessions yet.")
+        choose("Saved sessions", files.map { it.nameWithoutExtension }) { i ->
+            choose(files[i].nameWithoutExtension, listOf(tr("Play"), tr("Delete"))) { a ->
+                stopPlayer()
+                if (a == 1) files[i].delete()
+                else if (!working) {
+                    working = true
+                    buttons.forEach { it.isEnabled = false }
+                    analyse(false, files[i]) { readWav(files[i]) }
+                }
+            }
+        }
+    }
+
+    private fun start(f: java.io.File) {
+        val m = android.media.MediaPlayer().apply { setDataSource(f.path); prepare(); start() }
+        player = m
+        var shown = -1
+        handler.post(object : Runnable {
+            override fun run() {
+                if (player !== m || !m.isPlaying) return
+                val i = m.currentPosition / 10000
+                if (i != shown && i < parts.size) {
+                    shown = i
+                    result.set(parts[i])
+                    heading.text = tr(label(parts[i]))
+                    info.text = "▶ ${time(i)}"
+                }
+                handler.postDelayed(this, 500)
+            }
+        })
+    }
+
+    private fun stopPlayer() { player?.release(); player = null }
 }
