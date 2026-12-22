@@ -84,6 +84,8 @@ class MainActivity : Activity() {
             "Saved sessions" to ::sessions, "Maqam guide" to ::guide, "Progress" to ::progress))
             buttons += button(n, soft, INK, f)
         buttons += button("Loop selected part", soft, INK) { loop() }
+        buttons += button("Floating mode", soft, INK) { floating() }
+        buttons += button("Hum guide", soft, INK) { hum() }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(20))
@@ -143,6 +145,7 @@ class MainActivity : Activity() {
                 pressed.text = old
                 val goal = target
                 target = null
+                pitchView.setScale(null, 0)
                 pitchView.push(null)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (m == 1 && audio.isSuccess) { done(if (goal == null) "Not listening" else goal) }
@@ -206,6 +209,11 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(code: Int, status: Int, data: Intent?) {
+        if (code == 3 && status == RESULT_OK && data != null) {
+            startForegroundService(Intent(this, ListenService::class.java).putExtra("code", status).putExtra("data", data))
+            moveTaskToBack(true)
+            return
+        }
         val uri = data?.data ?: return
         if (code != 2 || working || status != RESULT_OK) return
         working = true
@@ -304,7 +312,7 @@ class MainActivity : Activity() {
 
     private fun practice() {
         if (working) return
-        choose("Practice a maqam", NAMES.map { tr(it) }) { target = NAMES[it]; toggle(1) }
+        choose("Practice a maqam", NAMES.map { tr(it) }) { target = NAMES[it]; pitchView.setScale(SCALES[it], COLORS[it], guideTonic); toggle(1) }
     }
 
     private fun guide() = message(GUIDE.joinToString("\n\n") +
@@ -354,5 +362,51 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun stopPlayer() { player?.release(); player = null }
+    private var guideTrack: android.media.AudioTrack? = null
+    private var guideTonic: Float? = null
+
+    private fun stopPlayer() {
+        player?.release(); player = null
+        guideTrack?.release(); guideTrack = null
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun floating() {
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:$packageName")))
+            return message("Allow \"Display over other apps\" for Maqam, then press Floating mode again.")
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != 0) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return
+        }
+        startActivityForResult(getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            .createScreenCaptureIntent(), 3)
+    }
+
+    private fun hum() {
+        if (working) return
+        choose("Hum guide", NAMES.map { tr(it) }) { k ->
+            choose("Voice", listOf("Low", "Medium", "High")) { v ->
+                stopPlayer()
+                val hz = doubleArrayOf(146.83, 220.0, 293.66)[v]
+                guideTonic = midiOf(hz)
+                pitchView.setScale(SCALES[k], COLORS[k], guideTonic)
+                val steps = SCALES[k].toList() + SCALES[k].dropLast(1).reversed()
+                guideTrack = playScale(hz, steps)
+                steps.forEachIndexed { i, o ->
+                    handler.postDelayed({
+                        pitchView.focus = o
+                        heading.text = "${tr(NAMES[k])}  ${i + 1}/${steps.size}"
+                        info.text = "Hum along with each note"
+                    }, i * 900L)
+                }
+                handler.postDelayed({
+                    pitchView.focus = null
+                    heading.text = tr("Not listening")
+                    info.text = "Now try Practice with the same voice."
+                }, steps.size * 900L)
+            }
+        }
+    }
 }
