@@ -80,9 +80,10 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), 2)
         }
-        for ((n, f) in listOf<Pair<String, () -> Unit>>("Practice a maqam" to ::practice,
-            "Saved sessions" to ::sessions, "Maqam guide" to ::guide, "Progress" to ::progress))
-            buttons += button(n, soft, INK, f)
+        buttons += button("Practice a maqam", soft, INK) { practice() }
+        buttons += button("Saved sessions", soft, INK) { sessions() }
+        buttons += button("Maqam guide", soft, INK) { guide() }
+        buttons += button("Progress", soft, INK) { progress() }
         buttons += button("Loop selected part", soft, INK) { loop() }
         buttons += button("Floating mode", soft, INK) { floating() }
         buttons += button("Hum guide", soft, INK) { hum() }

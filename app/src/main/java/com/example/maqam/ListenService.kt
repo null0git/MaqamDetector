@@ -33,7 +33,8 @@ class ListenService : Service() {
             .createNotificationChannel(NotificationChannel("listen", "Listening", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "listen").setContentTitle("Maqam is listening")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        val data = @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("data")!!
+        @Suppress("DEPRECATION")
+        val data = i.getParcelableExtra<Intent>("data")!!
         val mp = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("code", 0), data)
         mp.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, ui)
         projection = mp
