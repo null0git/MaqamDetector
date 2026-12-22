@@ -81,7 +81,7 @@ class PitchView(c: Context) : View(c) {
                 val on = m != null && abs(m - v) < 0.4f
                 val big = focus == o
                 p.color = accent and 0xFFFFFF or ((if (on || big) 0xDD else 0x55) shl 24)
-                p.strokeWidth = (if (on || big) 3 else 1.5f) * d
+                p.strokeWidth = (if (on || big) 3f else 1.5f) * d
                 c.drawLine(30 * d, y(v), w, y(v), p)
                 p.textAlign = Paint.Align.LEFT
                 c.drawText("${idx % 7 + 1}", 8 * d, y(v) + 4 * d, p)
