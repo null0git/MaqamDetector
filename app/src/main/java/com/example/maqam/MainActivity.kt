@@ -42,7 +42,7 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun text(s: String, size: Float, color: Int = INK) =
         TextView(this).apply { text = tr(s); textSize = size; setTextColor(color); setPadding(0, dp(6), 0, dp(6)) }
-    private fun shape(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+    private fun shape(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat(); if ((c ushr 24) in 1..254) setStroke(dp(1), INK and 0x33FFFFFF) }
     private fun button(s: String, fill: Int, fg: Int, run: () -> Unit) = Button(this).apply {
         text = tr(s); isAllCaps = false; textSize = 17f; setTextColor(fg); background = shape(fill, 28)
         setOnClickListener { run() }
@@ -58,14 +58,15 @@ class MainActivity : Activity() {
         if (!dark) setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(state)
         val page = if (dark) 0xFF000000.toInt() else 0xFFE9EEEC.toInt()
-        val card = if (dark) 0xFF16191A.toInt() else 0xFFFFFFFF.toInt()
-        val soft = if (dark) 0xFF2A2E2F.toInt() else 0xFFE3E8E6.toInt()
+        val card = if (dark) 0x1AFFFFFF else 0xAAFFFFFF.toInt()
+        val soft = if (dark) 0x26FFFFFF else 0x80FFFFFF.toInt()
         window.decorView.layoutDirection = if (ARABIC) 1 else 0
         window.statusBarColor = page
+        val bg = GlassBackground(this, dark)
         if (!dark) window.decorView.systemUiVisibility = 8192
         model = Model(assets.open("model.json").bufferedReader().use { it.readText() })
         pitchView = PitchView(this)
-        result = ResultView(this)
+        result = ResultView(this).apply { onTop = { bg.setTint(it) } }
         timeline = TimelineView(this) { i ->
             selected = i
             result.set(parts[i])
@@ -86,25 +87,29 @@ class MainActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(20))
-            background = shape(card, 16)
+            background = shape(card, 28)
             add(heading); add(info)
             add(result)
             add(text("Pitch", 17f, 0xFF8E9894.toInt()))
             add(pitchView, dp(300))
             add(text("Timeline (tap a block)", 17f, 0xFF8E9894.toInt()))
             add(timeline, dp(44))
-            buttons.forEach { add(it, dp(56), 12) }
+            buttons.take(3).forEach { add(it, dp(56), 12) }
+            buttons.drop(3).chunked(2).forEach { row ->
+                add(LinearLayout(this@MainActivity).apply {
+                    row.forEach { addView(it, LinearLayout.LayoutParams(0, dp(52), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }) }
+                }, dp(52), 10)
+            }
         }
         val bar = FrameLayout(this).apply {
             addView(text("Maqam", 22f).apply { gravity = Gravity.CENTER }, -1, dp(56))
             addView(button("\u2699", 0, INK) { menu() }, FrameLayout.LayoutParams(dp(64), dp(56), Gravity.END))
         }
-        setContentView(LinearLayout(this).apply {
+        setContentView(FrameLayout(this).apply { addView(bg, -1, -1); addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(page)
             add(bar, dp(56), 0)
             add(ScrollView(this@MainActivity).apply { setPadding(dp(8), 0, dp(8), 0); addView(body) }, -1, 0)
-        })
+        }) })
     }
 
     private fun time(i: Int) = "%d:%02d".format(i / 6, i % 6 * 10)
@@ -148,8 +153,10 @@ class MainActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun record(m: Int): FloatArray {
-        val all = FloatArray(16000 * if (m == 1) 12 else 600)
-        val buf = ShortArray(1600)
+        val all = FloatArray(16000 * if (m == 1) 4 else 600)
+        val live = Live(model)
+        var pos = 0
+        val buf = ShortArray(800)
         var n = 0
         var fresh = 0
         val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
@@ -163,29 +170,34 @@ class MainActivity : Activity() {
                     val drop = n + r - all.size
                     System.arraycopy(all, drop, all, 0, n - drop)
                     n -= drop
+                    pos -= drop
                 }
                 var i = 0
                 while (i < r && n < all.size) all[n++] = buf[i++] / 32768f
-                if (n >= 1270) pitch(all, n - 1270).let { runOnUiThread { pitchView.push(it) } }
+                while (pos + 1270 <= n) {
+                    val f = pitch(all, pos)
+                    live.push(f)
+                    runOnUiThread { pitchView.push(f) }
+                    pos += 512
+                }
                 fresh += r
-                if (m == 1 && fresh >= 32000 && busy.compareAndSet(false, true)) {
+                if (m == 1 && fresh >= 8000) {
                     fresh = 0
+                    val top = live.result()
                     val warn = soundWarning(all.copyOf(n))
-                    runOnUiThread { if (mode == 1 && target == null) info.text = warn ?: tr("Results update every few seconds.") }
-                    val window = all.copyOf(n)
-                    thread {
-                        val top = model.detect(window)
-                        runOnUiThread {
-                            if (mode == 1 && top.isNotEmpty()) { result.set(top); summary = share(top)
-                                val g = target
-                                if (g == null) heading.text = tr(label(top)) else {
-                                    val v = top.first { it.first == g }.second
-                                    heading.text = "${tr(g)} ${(v * 100).toInt()}%"
-                                    info.text = tr(if (top[0].first == g && v >= 0.45) "Matching" else if (v >= 0.2) "Getting closer" else "Not yet")
-                                }
+                    runOnUiThread {
+                        if (mode == 1 && top.isNotEmpty()) {
+                            result.set(top); summary = share(top)
+                            val g = target
+                            if (g == null) heading.text = tr(label(top)) else {
+                                val v = top.first { it.first == g }.second
+                                val hit = top[0].first == g && v >= 0.45
+                                heading.text = "${tr(g)} ${(v * 100).toInt()}%"
+                                info.text = tr(if (hit) "Matching" else if (v >= 0.2) "Getting closer" else "Not yet")
+                                if (hit) pitchView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                             }
-                            busy.set(false)
                         }
+                        if (mode == 1 && target == null) info.text = warn ?: tr("Live: updates twice a second")
                     }
                 }
             }

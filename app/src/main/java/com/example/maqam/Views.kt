@@ -21,8 +21,10 @@ class ResultView(c: Context) : View(c) {
     fun set(r: List<Pair<String, Double>>) {
         goal.fill(0f)
         for ((n, v) in r) NAMES.indexOf(n).let { if (it >= 0) goal[it] = v.toFloat() }
+        onTop?.invoke(r.maxByOrNull { it.second }?.let { colorOf(it.first) } ?: 0)
         invalidate()
     }
+    var onTop: ((Int) -> Unit)? = null
 
     override fun onMeasure(w: Int, h: Int) =
         setMeasuredDimension(MeasureSpec.getSize(w), (500 * d).toInt())
